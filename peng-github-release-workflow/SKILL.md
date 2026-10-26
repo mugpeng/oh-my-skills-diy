@@ -41,7 +41,8 @@ Follow these steps in order unless the repository has explicit local conventions
 6. Commit the release-prep changes on `dev` and push `dev`.
 7. Merge `dev` into `main` and push `main`.
 8. Tag the release and push the tag to trigger the automated release workflow.
-9. Verify the workflow succeeded, then switch back to `dev`.
+9. Build the installers locally, launch their uploads as background tasks, and switch back to `dev` without waiting for the transfer.
+10. Verify the release once the uploads report: the workflow succeeded, every promised artifact is attached, and the notes name exactly that set.
 
 ## Step 1: Pre-flight Checks
 
@@ -201,26 +202,29 @@ gh release upload v<version> dist/<artifact> --clobber
 
 If the notes promise installers (an `### Install` section), the release is not done until every promised file is actually attached. Confirm with `gh release view v<version> --json assets`.
 
+Builds run in the foreground (see the sandbox notes below) and only need the source, so they can overlap with the workflow's CI run. Uploads are pure network plus local reads — they make good background tasks, and a 100–200 MB transfer should never hold the session.
+
+The release page does not exist until the workflow's release job succeeds, so a background upload launched right after the tag push dies with `release not found`. Have the background task wait for the release instead of guessing when CI finishes:
+
+```bash
+# background: waits for the release to appear, uploads everything, then reports
+until gh release view v<version> >/dev/null 2>&1; do sleep 15; done
+gh release upload v<version> dist/<artifact-1> dist/<artifact-2> --clobber
+gh release view v<version> --json assets --jq '[.assets[].name]'
+```
+
+The final `gh release view` line is the task's completion signal: its asset list is what Step 10 checks against the changelog. Keep `--clobber` so a re-run replaces instead of failing.
+
 Two ordering traps:
 
-- Finish uploading one platform before building the next, if the repo has an archive step (awefork's `scripts/archive-dist.mjs` moves the previous platform's artifacts out of the output dir).
-- Make the changelog's `### Install` section name exactly the set you attach. If that set changes after the tag is pushed, fix the changelog and then re-publish the release notes — the workflow only copied the changelog at tag time, so the release page will otherwise stay stale.
+- The archive step (awefork's `scripts/archive-dist.mjs`) moves installers whose **version** differs from `package.json`'s current version into `dist/archive/<version>/`. Bump the version before building and every platform's same-version artifacts coexist in `dist/` — upload them all in one background task. Rebuilding an *older* version mid-upload moves the streaming file aside, so never mix versions while an upload is running.
+- Make the changelog's `### Install` section name exactly the set you attach. If that set changes after the tag is pushed, fix the changelog and re-publish the release notes — the workflow only copied the changelog at tag time, so the release page will otherwise stay stale (Step 9 covers the re-publish).
 
-## Step 9: Verify The Workflow And Restore
+## Step 9: Build The Installers, Upload In The Background, Restore `dev`
 
-After pushing the tag, verify the automated workflow completed successfully.
-
-```bash
-gh run list --workflow=release.yml --limit 1
-```
-
-If the run is still in progress, watch it:
-
-```bash
-gh run watch
-```
-
-Once the workflow succeeds, switch back to `dev`:
+1. Build each platform's installers in the foreground, one at a time (`npm run dist`, `npm run dist:win` — the sandbox notes below explain why these cannot be backgrounded). Same-version artifacts coexist in `dist/`, so all platforms can be built before any upload starts.
+2. Launch one background task per release that waits for the release page, uploads every artifact with `--clobber`, and prints the final asset list (the snippet in Step 8).
+3. Immediately restore the development branch — the transfer must not hold the session:
 
 ```bash
 git checkout dev
@@ -229,12 +233,51 @@ git pull origin main --tags
 
 This ensures local state reflects the remotely created release tag and the user is back on their development branch.
 
+For a notes-only release (no installers), skip straight to restoring `dev` once the workflow has been watched to success:
+
+```bash
+gh run list --workflow=release.yml --limit 1
+gh run watch
+```
+
+### Changing The Artifact Set After The Tag
+
+Sometimes the set grows after the release ships — a universal dmg for the other CPU architecture, a platform that was dropped from the notes. The tag is already pushed, so the changelog edit travels as its own commit through the normal path, and the notes are re-published by hand:
+
+```bash
+git checkout dev
+# edit docs/CHANGELOG.md so ### Install names exactly the attached set
+git commit -am "chore: add universal dmg to v<version> release notes"
+git push origin dev
+git checkout main && git pull origin main && git merge dev && git push origin main
+git checkout dev
+
+# build the new artifact (foreground), then in one background task:
+gh release upload v<version> dist/<new-artifact> --clobber
+awk -v ver="## v<version>" '$0 == ver { found = 1; next } found && /^## v[0-9]/ { exit } found { print }' docs/CHANGELOG.md > release-notes.md
+gh release edit v<version> --notes-file release-notes.md
+gh release view v<version> --json assets --jq '[.assets[].name]'
+```
+
+The `gh release edit` is instant, but chaining it after the upload keeps one completion signal per release.
+
+## Step 10: Verify The Release From The Background Output
+
+When the background upload task completes, judge the release from its printed asset list plus the run history — never from a mid-command error:
+
+- The task's `gh release view` lists every artifact the changelog's `### Install` section names, and nothing else.
+- `gh run list --workflow=release.yml --limit 1` shows the tag's run as successful.
+- The release is not a draft: `gh release view v<version> --json isDraft --jq .isDraft`.
+
+If any promised file is missing, re-run the upload command with `--clobber` (it is re-runnable by design). If the notes and the asset list disagree, fix the changelog through `dev` → `main` and re-publish with `gh release edit --notes-file`.
+
 ## Building Real Artifacts Inside The WorkBuddy Sandbox
 
-Building installers from an agent session (electron-builder, dmg, NSIS) trips three guards. None of them are project bugs, and all three are worth recognising on sight.
+Building installers from an agent session (electron-builder, dmg, NSIS) trips a few guards. None of them are project bugs, and all are worth recognising on sight.
 
 - **Shims ride `NODE_OPTIONS`.** The session injects `node-language-shim.cjs`, which pulls in safe-delete and brokered-fs. A build then dies with `[safe-delete][SAFE_DELETE_BULK_CONFIRM_REQUIRED]` (clearing `out/`) or `Brokered file token refused` (unpacking electron). Run the build with **`env -u NODE_OPTIONS`** — disabling the sandbox does not help, because the shims come from `NODE_OPTIONS`, not from the sandbox.
 - **DMG assembly writes to `/Volumes`.** That needs the sandbox disabled, and **background tasks do not get the escalation** — run long builds in the foreground.
+- **Uploads are the opposite shape and belong in the background.** `gh release upload` needs no sandbox escalation — only builds do. A 100–200 MB transfer goes into a background task that waits for the release page, uploads with `--clobber`, and prints the asset list, while the session switches back to `dev`. Judge the result from the task's completion output.
 - **Bulk deletes over roughly 50 entries are refused.** Clear a build dir by deleting its parent (few direct children) or by `mv`-ing the directory aside; a plain `rm -rf` on a large tree gets blocked. Note that vite's `prepareOutDir` clears `out/` itself, so pre-empting it with your own `rm -rf out` avoids the guard firing mid-build.
 - Commands are sometimes **executed twice** (a sandboxed attempt plus an escalated retry), so keep side effects re-runnable: `gh release upload --clobber`, and treat `tag already exists` / `Everything up-to-date` as normal rather than as failures.
 - Git leaves lock files behind: `.git/index.lock`, `.git/ORIG_HEAD.lock`, `.git/refs/heads/*.lock`, `.git/refs/remotes/**/*.lock`. Clear them and retry. A push that fails only on `update_ref failed for ref 'refs/remotes/...'` has usually already landed — confirm with `git ls-remote origin <branch>`.
@@ -250,6 +293,8 @@ Building installers from an agent session (electron-builder, dmg, NSIS) trips th
 - If the repository has an automated release workflow, do not manually run `gh release create` — this would create a duplicate release.
 - If the user asks only for guidance, explain the steps without making changes.
 - If the user asks to execute the release, verify branch state and remote status before pushing.
+- Never block the session on a large artifact upload — background it, restore `dev`, and verify from the background task's completion output (`gh release view --json assets`).
+- A background upload that fails with `release not found` started before the workflow's release job finished — have the task wait for the release page instead of re-running it by hand.
 - Match the tag type the repository already uses — check `git cat-file -t <previous-tag>`. Lightweight and annotated are both common, and mixing them is a silent inconsistency.
 - A red `verify` gate is not automatically your change's fault. Reproduce the failing test in isolation (`vitest run <file>`) before touching anything: one that passes alone but fails in the full suite is a load-sensitive flake. Fix it properly — wait on the real signal instead of widening a `setTimeout` — rather than re-running CI until it happens to go green.
 - If the repository's CI runs a multi-OS matrix, a failure on only one OS (commonly `windows-latest`) is usually a platform-shaped assertion in a test, not a product bug. Assert per platform — and make sure the "other" branch is still a real assertion: an `expect(nothing).toHaveBeenCalled()` that would also pass if the code did nothing is not a test.
