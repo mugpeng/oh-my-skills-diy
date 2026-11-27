@@ -119,6 +119,26 @@ reference doc drags megabytes of dead images into every output. Strip the body f
 pandoc --print-default-data-file reference.docx > reference.docx
 ```
 
+**Title page + numeric citations.** Put the front matter (title, authors with
+`^1,2^` superscript affiliation marks, affiliations, correspondence) in a separate
+markdown file and prepend it; a raw openxml block forces the page break so the
+abstract starts on page 2. Metadata (`title`, `reference-section-title`) must live
+in the prepended file's YAML — a YAML block inside `sections/*.md` is ignored once
+it is no longer the first input. Numeric in-text citations and a numbered reference
+list come from a numeric CSL (`templates/nature.csl`; nature.csl renders in-text
+markers as superscript numbers):
+
+```bash
+python3 scripts/build_docx.py --project <project> \
+  --pre titlepage.md --csl templates/nature.csl \
+  --reference-doc templates/template_peng_paper.docx
+```
+
+When `--csl` is used, the gate additionally checks that superscript citation
+markers exist in the DOCX and that the rendered `Bibliography` paragraph count
+equals the cited-key count (CSL-agnostic: author-year styles are allowed to render
+no superscripts).
+
 ## Assets
 
 ### English SCI template
@@ -137,6 +157,29 @@ section files.
 ```bash
 pandoc scaffold_en.md --reference-doc template_sci_en.docx -o paper.docx
 ```
+
+### Arial numeric template (peng-paper look)
+
+`templates/template_peng_paper.docx` — A4, Arial 12pt body at 1.5 line spacing
+(justified), Arial bold H1 12pt / H2 11pt, bold 14pt centered title, bold 11pt
+captions, 10.5pt single-spaced flush-left references, A4 margins 2.54/1.9cm,
+front matter styles (`Author`, `Affiliation`, `Correspondence`), no page numbers.
+Pair with `templates/nature.csl` for numeric superscript citations:
+
+```bash
+python3 scripts/build_docx.py --project <project> --pre titlepage.md \
+  --csl templates/nature.csl \
+  --reference-doc templates/template_peng_paper.docx
+```
+
+Like pandoc's own `reference.docx`, it carries a two-page sample body that
+exercises every style (title page, H1/H2, table, numeric references) so the look is
+visible when opened in Word. Pandoc ignores that body — it reads only styles +
+sectPr — which is verified by rebuilding a real manuscript and diffing
+`word/document.xml` (0 differences). After a style change, regenerate it by
+building any demo markdown with `--reference-doc` pointing at the current template
+and saving the output as the new template; never leave figures or the reference
+doc's own media inside it (the media-copy gotcha above).
 
 ### Optional: live Zotero citations
 

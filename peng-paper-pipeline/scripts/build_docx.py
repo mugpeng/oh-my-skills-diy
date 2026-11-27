@@ -71,6 +71,8 @@ def main():
     ap.add_argument("--bib", default="references.bib", help="BibTeX file (omit for none)")
     ap.add_argument("--output", default="manuscript.docx", help="output DOCX path")
     ap.add_argument("--reference-doc", default=None, help="pandoc --reference-doc path")
+    ap.add_argument("--csl", default=None, help="CSL style for citations (e.g. bundled nature.csl for numeric)")
+    ap.add_argument("--pre", default=None, help="markdown file prepended before sections (e.g. title page)")
     ap.add_argument("--no-build", action="store_true", help="only check an existing DOCX")
     args = ap.parse_args()
 
@@ -78,15 +80,20 @@ def main():
     sections_dir = Path(args.sections) if Path(args.sections).is_absolute() else root / args.sections
     output = Path(args.output) if Path(args.output).is_absolute() else root / args.output
     bib = Path(args.bib) if Path(args.bib).is_absolute() else root / args.bib
+    pre = Path(args.pre) if args.pre else None
 
     sources = load_sources(sections_dir)
     body = "".join(src.read_text(encoding="utf-8") for src in sources)
+    if pre:
+        body = pre.read_text(encoding="utf-8") + body
     results = []
 
     if not args.no_build:
-        cmd = ["pandoc", *[str(s) for s in sources], "-o", str(output)]
+        cmd = ["pandoc", *([str(pre)] if pre else []), *[str(s) for s in sources], "-o", str(output)]
         if bib.is_file():
             cmd += ["--citeproc", f"--bibliography={bib}"]
+        if args.csl:
+            cmd += [f"--csl={args.csl}"]
         if args.reference_doc:
             cmd += [f"--reference-doc={args.reference_doc}"]
         print("+ " + " ".join(cmd))
@@ -126,20 +133,29 @@ def main():
         die(f"docx embeds {embedded} media files but sources reference {len(expected)}", 1)
     results.append(("figures embedded", True, f"{embedded} media >= {len(expected)} referenced"))
 
-    cited = sorted(set(re.findall(r"\[@([^,\] ]+)", body)))
+    cited = set()
+    for group in re.findall(r"\[@[^\]]+\]", body):
+        for key in re.split(r"[;\s]+", group.lstrip("[").rstrip("]").strip()):
+            key = key.lstrip("@").strip()
+            if key:
+                cited.add(key)
+    cited = sorted(cited)
     if cited:
         if not bib.is_file():
             die(f"sources cite {cited[:3]} but no {bib} found", 1)
         entries = dict(re.findall(r"@\w+\{\s*([^,\s]+)\s*,(.*?)(?=\n@|\Z)", bib.read_text(encoding="utf-8"), re.S))
         for key in cited:
-            fields = entries.get(key)
-            if fields is None:
+            if entries.get(key) is None:
                 die(f"cited key missing from {bib.name}: {key}", 1)
                 continue
-            author = re.search(r"author\s*=\s*[\"{]([^,}{\"]+)", fields)
-            if author and author.group(1).strip() not in doc_text:
-                die(f"bibliography entry not rendered for {key} ({author.group(1).strip()})", 1)
-        results.append(("bibliography", True, f"{len(cited)} cited keys all rendered"))
+        rendered = len(re.findall(r'<w:pStyle w:val="Bibliography"', document_xml))
+        if rendered != len(cited):
+            die(f"bibliography renders {rendered} entries but {len(cited)} keys are cited", 1)
+        results.append(("bibliography", True, f"{rendered} entries for {len(cited)} cited keys"))
+        if args.csl and not re.search(r'<w:vertAlign w:val="superscript"', document_xml):
+            die("CSL given but no superscript markers found (numeric CSL expected)", 1)
+        if args.csl:
+            results.append(("numeric markers", True, "superscript citation markers present"))
 
     headings = [h for src in sources for h in re.findall(r"^#\s+(.+)$", src.read_text(encoding="utf-8"), re.M)]
     missing_headings = [h.strip() for h in headings if html.escape(h.strip()) not in document_xml]
