@@ -13,8 +13,8 @@ Call the installed skills when available:
 
 | Stage | Skill |
 |-------|-------|
-| scoping / angle | `$brainstorming` |
-| literature search | `$awescholar`, `$paper-lookup` |
+| scoping / angle | `$brainstorming` (optional) |
+| literature search | `$paper-lookup` |
 | citation verification | `$citation-management`, `$nature-ref-verifier` |
 | writing | `$literature-review`, `$nature-writing`, `$scientific-writing`, `$manuscript-optimizer` |
 | figures & tables | `$figure-planner`, `$nature-figure` |
@@ -51,9 +51,14 @@ If the project directory is not given, ask before creating anything.
 
 ### Step 1: Scope
 
-Use `$brainstorming` to fix the paper's angle (which corpus, which taxonomy, what
-claim). Record decisions in `outline.md` before writing any section. One claim per
-figure and per section heading; numbers follow from accepted computations only.
+Fix the paper's angle (which corpus, which taxonomy, what claim) in dialogue with
+the author. `$brainstorming` helps when installed, but the gate below is the
+pipeline's own and applies either way. Record decisions in `outline.md` before
+writing any section. One claim per figure and per section heading; numbers follow
+from accepted computations only.
+
+**Gate:** stop here and get the author's explicit approval of `outline.md` before
+Step 2. Rewriting the story after sections exist costs far more than one pause now.
 
 ### Step 2: Freeze Data Inputs
 
@@ -69,7 +74,9 @@ source's own collection time separately.
 
 ### Step 3: Literature and Citations
 
-- Search with `$awescholar` / `$paper-lookup`; keep a query log with dates and links.
+- Search with `$paper-lookup`; keep a query log with dates and links. (For an
+  ongoing awesome-list repository rather than a single manuscript, `awescholar`
+  is the tool, but it is outside this pipeline.)
 - Verify every DOI through more than one source before adding it to
   `references.bib`. Multi-source disagreement or a missing DOI means the entry
   stays blocked, not guessed.
