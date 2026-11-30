@@ -168,9 +168,11 @@ pandoc scaffold_en.md --reference-doc template_sci_en.docx -o paper.docx
 ### Arial numeric template (peng-paper look)
 
 `templates/template_peng_paper.docx` — A4, Arial 12pt body at 1.5 line spacing
-(justified), Arial bold H1 12pt / H2 11pt, bold 14pt centered title, bold 11pt
+(justified), Arial bold H1 16pt / H2 14pt, bold 14pt centered title, bold 11pt
 captions, 10.5pt single-spaced flush-left references, A4 margins 2.54/1.9cm,
-front matter styles (`Author`, `Affiliation`, `Correspondence`), no page numbers.
+front matter styles (`Author`, `Affiliation`, `Correspondence`), centered page
+number in the footer. `Table` is a real table style (pandoc looks table styles
+up by type, so a paragraph-style `Table` is silently ignored).
 Pair with `templates/nature.csl` for numeric superscript citations:
 
 ```bash
